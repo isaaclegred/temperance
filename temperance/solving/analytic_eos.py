@@ -16,10 +16,27 @@ Every EOS class provides the following callables (all accept array arguments):
     p_of_logenthalpy(lnh)     -> pressure
     e_of_logenthalpy(lnh)     -> total energy density
     cs2_of_logenthalpy(lnh)   -> adiabatic sound speed squared  dp/de|_s
+    equilibrium_cs2_of_logenthalpy(lnh)
+                              -> equilibrium sound speed squared, dp/de
+                                 along the beta-equilibrium slice
     logenthalpy_of_rho(rho)   -> inverse: log-enthalpy from baryon density
     logenthalpy_of_p(p)       -> inverse: log-enthalpy from pressure
     p_of_rho(rho)             -> pressure from baryon density
     e_of_rho(rho)             -> energy density from baryon density
+
+Sound speeds
+------------
+The adiabatic sound speed describes compression too fast for the matter to
+return to equilibrium (e.g. to beta equilibrium); the equilibrium sound
+speed is the slope of the beta-equilibrated EoS.  In general, the
+equilibrium sound speed is used when no other adiabatic sound speed is
+available.  Static perturbations (tidal Love numbers, Hartle-Thorne slow
+rotation) *require* the microscopic perturbations to follow the
+equilibrium EoS for consistency of the perturbed Einstein and fluid
+equations.  Dynamical perturbations may be determined by the adiabatic
+sound speed, the equilibrium sound speed, or neither.  In this code,
+unless otherwise stated, we assume the adiabatic sound speed is the
+relevant sound speed for perturbations, though this should change.
 
 Units
 -----
@@ -102,8 +119,9 @@ class polytropic_eos:
     Gamma : float
         Adiabatic index used for the pressure-density relation.
     Gamma1 : float, optional
-        Out-of-equilibrium (dynamical) adiabatic index used for the sound
-        speed.  Defaults to Gamma when omitted (isentropic case).
+        Out-of-equilibrium (dynamical) adiabatic index used for the
+        adiabatic sound speed.  Defaults to Gamma when omitted (isentropic
+        case).  The equilibrium sound speed always uses Gamma.
     """
 
     def __init__(self, K, Gamma, Gamma1=None):
@@ -129,6 +147,13 @@ class polytropic_eos:
             * self.rho_of_logenthalpy(lnh) ** (self.Gamma - 1.0)
             / xp.exp(lnh)
         )
+        # dp/de along p = K rho^Gamma: Gamma in place of Gamma1
+        self.equilibrium_cs2_of_logenthalpy = lambda lnh: (
+            self.Gamma
+            * self.K
+            * self.rho_of_logenthalpy(lnh) ** (self.Gamma - 1.0)
+            / xp.exp(lnh)
+        )
         self.logenthalpy_of_rho = lambda rho: xp.log(
             1.0
             + self.K * self.Gamma * rho ** (self.Gamma - 1.0) / (self.Gamma - 1.0)
@@ -140,33 +165,41 @@ class polytropic_eos:
 
 class energy_density_polytrope:
     """
-    Polytropic EOS expressed in terms of energy density: p = K * e^Gamma.
+    Polytropic EOS expressed in terms of energy density: p = A * e^kappa.
 
-    Unlike polytropic_eos (which uses baryon density rho), the independent
-    thermodynamic variable here is the total energy density e.  This form is
-    convenient for piecewise constructions because pressure continuity at
-    segment boundaries directly constrains K without reference to baryon density.
+    Unlike polytropic_eos (p = K rho^Gamma in the baryon density rho), the
+    independent thermodynamic variable here is the total energy density e.
+    The exponent kappa = d ln p / d ln e is therefore not an adiabatic index
+    d ln p / d ln rho: along this EoS that index is kappa (e + p) / e.  The
+    different names (A, kappa rather than K, Gamma) keep the two apart.  This
+    form is convenient for piecewise constructions because pressure
+    continuity at segment boundaries directly constrains A without
+    reference to baryon density.
 
     The log-enthalpy integral dp/(e+p) has a closed form:
 
-        lnh(e) = Gamma/(Gamma-1) * ln(1 + K * e^(Gamma-1))
+        lnh(e) = kappa/(kappa-1) * ln(1 + A * e^(kappa-1))
 
     with inverse:
 
-        e(lnh) = ((exp((Gamma-1)/Gamma * lnh) - 1) / K)^(1/(Gamma-1))
+        e(lnh) = ((exp((kappa-1)/kappa * lnh) - 1) / A)^(1/(kappa-1))
 
-    The adiabatic (GR) sound speed is cs2 = Gamma1 * p / (e+p).
+    The equilibrium sound speed, dp/de along the EoS, is kappa * p / e.  The
+    adiabatic sound speed equals it unless Gamma1 is given, in which case it
+    is Gamma1 * p / (e + p).
 
     Parameters
     ----------
-    K : float
+    A : float
         Polytropic constant (geometric units).
-    Gamma : float
-        Adiabatic index for the equilibrium relation p = K * e^Gamma.
-        Must satisfy Gamma > 1.
+    kappa : float
+        Exponent of the equilibrium relation p = A * e^kappa.
+        Must satisfy kappa > 1.
     Gamma1 : float, optional
-        Dynamical adiabatic index controlling the sound speed.
-        Defaults to Gamma (isentropic).
+        Adiabatic index d ln p / d ln rho |_s (as for polytropic_eos), giving
+        the adiabatic sound speed Gamma1 * p / (e + p).  By default the
+        matter is isentropic: the adiabatic sound speed is the equilibrium
+        one (equivalently Gamma1 = kappa (e + p) / e, which varies with e).
     e_max : float
         Upper end of the precomputed (rho -> lnh) lookup table.
         Should exceed the maximum energy density expected in the star.
@@ -174,38 +207,45 @@ class energy_density_polytrope:
         Number of points in the lookup table.
     """
 
-    def __init__(self, K, Gamma, Gamma1=None, e_max=1.0, n_table=2000):
-        self.K = K
-        self.Gamma = Gamma
-        self.Gamma1 = Gamma if Gamma1 is None else Gamma1
+    def __init__(self, A, kappa, Gamma1=None, e_max=1.0, n_table=2000):
+        self.A = A
+        self.kappa = kappa
+        self.Gamma1 = Gamma1          # None: isentropic
 
         # ------------------------------------------------------------------
         # Closed-form relations in terms of e
         # ------------------------------------------------------------------
         def _e_of_lnh(lnh):
-            # Invert lnh = Gamma/(Gamma-1) * ln(1 + K*e^(Gamma-1))
-            return ((xp.exp(lnh * (Gamma - 1.0) / Gamma) - 1.0) / K) ** (1.0 / (Gamma - 1.0))
+            # Invert lnh = kappa/(kappa-1) * ln(1 + A*e^(kappa-1))
+            return ((xp.exp(lnh * (kappa - 1.0) / kappa) - 1.0) / A) ** (1.0 / (kappa - 1.0))
 
         self.e_of_logenthalpy = _e_of_lnh
 
-        self.p_of_logenthalpy = lambda lnh: K * _e_of_lnh(lnh) ** Gamma
+        self.p_of_logenthalpy = lambda lnh: A * _e_of_lnh(lnh) ** kappa
 
         self.rho_of_logenthalpy = lambda lnh: (
-            (_e_of_lnh(lnh) + K * _e_of_lnh(lnh) ** Gamma) / xp.exp(lnh)
+            (_e_of_lnh(lnh) + A * _e_of_lnh(lnh) ** kappa) / xp.exp(lnh)
         )
 
-        # cs2 = Gamma1 * p / (e + p)  (GR adiabatic sound speed)
-        self.cs2_of_logenthalpy = lambda lnh: (
-            self.Gamma1 * K * _e_of_lnh(lnh) ** Gamma
-            / (_e_of_lnh(lnh) + K * _e_of_lnh(lnh) ** Gamma)
+        # dp/de = kappa * A * e^(kappa-1) = kappa * p / e
+        self.equilibrium_cs2_of_logenthalpy = lambda lnh: (
+            kappa * A * _e_of_lnh(lnh) ** (kappa - 1.0)
         )
+        if Gamma1 is None:
+            self.cs2_of_logenthalpy = self.equilibrium_cs2_of_logenthalpy
+        else:
+            # cs2 = Gamma1 * p / (e + p)  (GR adiabatic sound speed)
+            self.cs2_of_logenthalpy = lambda lnh: (
+                Gamma1 * A * _e_of_lnh(lnh) ** kappa
+                / (_e_of_lnh(lnh) + A * _e_of_lnh(lnh) ** kappa)
+            )
 
         # ------------------------------------------------------------------
         # Precompute (rho -> lnh) lookup table for the inverse direction
         # ------------------------------------------------------------------
         e_table   = np.linspace(e_max * 1e-8, e_max, n_table)
-        lnh_table = Gamma / (Gamma - 1.0) * np.log(1.0 + K * e_table ** (Gamma - 1.0))
-        p_table   = K * e_table ** Gamma
+        lnh_table = kappa / (kappa - 1.0) * np.log(1.0 + A * e_table ** (kappa - 1.0))
+        p_table   = A * e_table ** kappa
         rho_table = (e_table + p_table) / np.exp(lnh_table)
 
         kw = dict(kind="cubic", bounds_error=False, fill_value="extrapolate")
@@ -214,10 +254,12 @@ class energy_density_polytrope:
         self.e_of_rho           = scipy.interpolate.interp1d(rho_table, e_table,   **kw)
 
         # Direct e-based accessors (used internally by piecewise_eos)
-        self.p_of_e   = lambda e: K * e ** Gamma
-        self.e_of_p   = lambda p: (p / K) ** (1.0 / Gamma)
-        self.lnh_of_e = lambda e: Gamma / (Gamma - 1.0) * xp.log(1.0 + K * e ** (Gamma - 1.0))
+        self.p_of_e   = lambda e: A * e ** kappa
+        self.e_of_p   = lambda p: (p / A) ** (1.0 / kappa)
+        self.lnh_of_e = lambda e: kappa / (kappa - 1.0) * xp.log(1.0 + A * e ** (kappa - 1.0))
         self.logenthalpy_of_p = lambda p: self.lnh_of_e(self.e_of_p(p))
+
+
 class css_eos:
     """
     Constant-speed-of-sound EOS above a transition energy density e0.
@@ -240,7 +282,8 @@ class css_eos:
     Parameters
     ----------
     cs2 : float
-        Constant adiabatic sound speed squared (in units of c^2).
+        Constant sound speed squared (in units of c^2); the adiabatic and
+        equilibrium sound speeds are both cs2.
     e0 : float
         Transition energy density (geometric units) where the CSS phase begins.
     """
@@ -264,6 +307,7 @@ class css_eos:
         self.p_of_logenthalpy = lambda lnh: self.p_of_e(self.e_of_logenthalpy(lnh))
         self.rho_of_logenthalpy = lambda lnh: e0 * xp.exp(lnh / cs2)
         self.cs2_of_logenthalpy = lambda lnh: xp.full_like(xp.asarray(lnh, dtype=float), cs2)
+        self.equilibrium_cs2_of_logenthalpy = self.cs2_of_logenthalpy
         self.logenthalpy_of_rho = lambda rho: xp.where(
             rho < e0, 0.0, cs2 * xp.log(xp.maximum(rho, e0) / e0))
         self.p_of_rho = lambda rho: self.p_of_e(self.e_of_rho(rho))
@@ -281,7 +325,10 @@ class interpolated_eos:
     the lowest tabulated pressure.  The sound speed is taken from the
     ``cs2_column`` column when the table has one (e.g. ``cs2c2`` in the
     Zenodo EOS sets), and otherwise derived as d(lnh) / d(ln rho) by
-    numerical differentiation.
+    numerical differentiation.  A table holds only this one sound speed,
+    which should be the equilibrium one (dp/de along the table, as
+    ``cs2c2`` is in the Zenodo sets): both ``cs2_of_logenthalpy`` and
+    ``equilibrium_cs2_of_logenthalpy`` return it.
 
     Attributes ``p_max``, ``e_max``, ``rho_max`` and ``lnh_max`` give the
     top of the table (geometric units).
@@ -331,6 +378,7 @@ class interpolated_eos:
         self.lnh_max = float(logenthalpy[-1])
 
         self.cs2_of_logenthalpy = interp1d((logenthalpy,), cs2, method=method)
+        self.equilibrium_cs2_of_logenthalpy = self.cs2_of_logenthalpy
         self.rho_of_logenthalpy = interp1d((logenthalpy,), baryon_density, method=method)
         self.p_of_rho = interp1d((baryon_density,), pressurec2, method=method)
         self.e_of_rho = interp1d((baryon_density,), energy_densityc2, method=method)
@@ -387,14 +435,16 @@ class piecewise_eos:
     segments : list of dict
         Each dict describes one segment.  Supported types:
 
-        Energy-density polytrope, p = K e^Gamma::
+        Energy-density polytrope, p = A e^kappa (see energy_density_polytrope)::
 
-            {"type": "polytrope", "Gamma": float, "e_max": float}
-            {"type": "polytrope", "Gamma": float, "K": float, "e_max": float}
+            {"type": "polytrope", "kappa": float, "e_max": float}
+            {"type": "polytrope", "kappa": float, "A": float, "e_max": float}
 
-        K is inferred from pressure continuity at the lower boundary for all
+        A is inferred from pressure continuity at the lower boundary for all
         segments after the first; it must be given explicitly for the first.
-        An optional ``"Gamma1"`` key overrides the dynamical adiabatic index.
+        The adiabatic sound speed is the equilibrium one, kappa p / e,
+        unless an optional ``"Gamma1"`` key (an adiabatic index
+        d ln p / d ln rho) sets it to Gamma1 p / (e + p).
 
         Rest-mass polytrope, p = K rho^Gamma, e = (1 + a) rho + p / (Gamma - 1)::
 
@@ -405,7 +455,8 @@ class piecewise_eos:
         first segment K is required and a = 0; later segments get K and a
         from continuity of p and e.  The upper boundary is given by
         ``"rho_max"`` or ``"e_max"``.  An optional ``"Gamma1"`` overrides
-        the dynamical adiabatic index.
+        the dynamical adiabatic index (it changes only the adiabatic sound
+        speed).
 
         CSS segment::
 
@@ -430,9 +481,10 @@ class piecewise_eos:
     Notes
     -----
     Each segment is interpolated with its own cubic spline, so the kinks
-    between segments are not smoothed over.  Functions of lnh (e, rho, cs2)
-    are discontinuous at a jump, since lnh is constant across it; at exactly
-    the transition lnh they return the high-density limit.  The
+    between segments are not smoothed over.  Functions of lnh (e, rho and
+    the sound speeds) are discontinuous at a jump, since lnh is constant
+    across it; at exactly the transition lnh they return the high-density
+    limit.  The
     transitions are listed in ``jumps``, each a dict with keys ``lnh``,
     ``p``, ``e_below``, ``e_above``, ``rho_below`` and ``rho_above``.
     Functions of rho are continuous: inside the coexistence interval p and
@@ -442,8 +494,8 @@ class piecewise_eos:
     Examples
     --------
     >>> eos = piecewise_eos([
-    ...     {"type": "polytrope", "Gamma": 4/3, "K": 0.01,  "e_max": 1e-4},
-    ...     {"type": "polytrope", "Gamma": 2.5,              "e_max": 5e-4},
+    ...     {"type": "polytrope", "kappa": 4/3, "A": 0.01,  "e_max": 1e-4},
+    ...     {"type": "polytrope", "kappa": 2.5,              "e_max": 5e-4},
     ...     {"type": "css",       "cs2":  0.6,               "e_max": 2e-3},
     ... ])
 
@@ -459,8 +511,14 @@ class piecewise_eos:
     def __init__(self, segments, n_table=500):
         if not segments:
             raise ValueError("segments must be non-empty.")
+        for seg in segments:
+            if seg["type"] == "polytrope" and ("Gamma" in seg or "K" in seg):
+                raise ValueError('An energy-density polytrope segment, p = A e^kappa, takes "kappa" '
+                                 'and "A"; "Gamma" and "K" belong to rest_mass_polytrope segments.')
         first = segments[0]
-        if first["type"] in ("polytrope", "rest_mass_polytrope") and "K" not in first:
+        if first["type"] == "polytrope" and "A" not in first:
+            raise ValueError("The first polytropic segment must specify A.")
+        if first["type"] == "rest_mass_polytrope" and "K" not in first:
             raise ValueError("The first polytropic segment must specify K.")
         if first["type"] == "css":
             raise ValueError("The first segment cannot be CSS (lnh diverges at e=0 with p=0).")
@@ -470,7 +528,8 @@ class piecewise_eos:
         # One table piece per (non-jump) segment, each including its lower
         # boundary, so that every segment gets its own spline and kinks or
         # jumps between segments are not smoothed over.  Each piece is a
-        # dict of arrays e, p, lnh, cs2 (rho follows from the others).
+        # dict of arrays e, p, lnh, cs2 (adiabatic), cs2_eq (equilibrium);
+        # rho follows from the others.
         pieces = []
         jump_before = []   # the jump (dict) preceding each piece, or None
         self.jumps = []
@@ -496,7 +555,7 @@ class piecewise_eos:
                 continue
 
             if seg["type"] == "rest_mass_polytrope":
-                e_grid, p_grid, lnh_grid, cs2_grid = self._rest_mass_polytrope(
+                e_grid, p_grid, lnh_grid, cs2_grid, cs2_eq_grid = self._rest_mass_polytrope(
                     seg, i, e_lo, p_lo, lnh_lo, n_table)
             else:
                 e_hi    = seg["e_max"]
@@ -508,19 +567,22 @@ class piecewise_eos:
                     e_grid = np.linspace(e_lo, e_hi, n_table + 1)
 
                 if seg["type"] == "polytrope":
-                    Gamma  = seg["Gamma"]
-                    Gamma1 = seg.get("Gamma1", Gamma)
-                    K      = seg["K"] if i == 0 else p_lo / e_lo ** Gamma
+                    kappa = seg["kappa"]
+                    A     = seg["A"] if i == 0 else p_lo / e_lo ** kappa
 
-                    p_grid = K * e_grid ** Gamma
+                    p_grid = A * e_grid ** kappa
 
-                    # lnh = lnh_lo + Gamma/(Gamma-1) * ln((1 + K*e^(Gamma-1)) / ref)
-                    # ref = 1 + K*e_lo^(Gamma-1);  at e_lo=0 this is 1.
-                    ref      = 1.0 + K * e_lo ** (Gamma - 1.0) if e_lo > 0.0 else 1.0
-                    lnh_grid = lnh_lo + Gamma / (Gamma - 1.0) * np.log(
-                        (1.0 + K * e_grid ** (Gamma - 1.0)) / ref
+                    # lnh = lnh_lo + kappa/(kappa-1) * ln((1 + A*e^(kappa-1)) / ref)
+                    # ref = 1 + A*e_lo^(kappa-1);  at e_lo=0 this is 1.
+                    ref      = 1.0 + A * e_lo ** (kappa - 1.0) if e_lo > 0.0 else 1.0
+                    lnh_grid = lnh_lo + kappa / (kappa - 1.0) * np.log(
+                        (1.0 + A * e_grid ** (kappa - 1.0)) / ref
                     )
-                    cs2_grid = Gamma1 * p_grid / (e_grid + p_grid)
+                    cs2_eq_grid = kappa * p_grid / e_grid          # dp/de = kappa A e^(kappa-1)
+                    if "Gamma1" in seg:
+                        cs2_grid = seg["Gamma1"] * p_grid / (e_grid + p_grid)
+                    else:
+                        cs2_grid = cs2_eq_grid                     # isentropic
 
                 elif seg["type"] == "css":
                     cs2_val  = seg["cs2"]
@@ -531,11 +593,13 @@ class piecewise_eos:
                         (e_grid + p_grid) / (e_lo + p_lo)
                     )
                     cs2_grid = np.full_like(e_grid, cs2_val)
+                    cs2_eq_grid = cs2_grid
 
                 else:
                     raise ValueError(f"Unknown segment type '{seg['type']}'.")
 
-            piece = {"e": e_grid, "p": p_grid, "lnh": lnh_grid, "cs2": cs2_grid}
+            piece = {"e": e_grid, "p": p_grid, "lnh": lnh_grid, "cs2": cs2_grid,
+                     "cs2_eq": cs2_eq_grid}
             piece["rho"] = (e_grid + p_grid) / np.exp(lnh_grid)
             pieces.append(piece)
             jump_before.append(pending_jump)
@@ -552,6 +616,7 @@ class piecewise_eos:
         self.p_of_logenthalpy   = by("lnh", "p")
         self.rho_of_logenthalpy = by("lnh", "rho")
         self.cs2_of_logenthalpy = by("lnh", "cs2")
+        self.equilibrium_cs2_of_logenthalpy = by("lnh", "cs2_eq")
         self.logenthalpy_of_p   = by("p", "lnh")
 
         # Functions of rho also cover the coexistence interval of each jump,
@@ -571,7 +636,10 @@ class piecewise_eos:
 
     @staticmethod
     def _rest_mass_polytrope(seg, i, e_lo, p_lo, lnh_lo, n_table):
-        """Grid for p = K rho^Gamma, e = (1 + a) rho + p / (Gamma - 1)."""
+        """
+        Grid for p = K rho^Gamma, e = (1 + a) rho + p / (Gamma - 1): arrays
+        e, p, lnh, cs2 (adiabatic) and cs2_eq (equilibrium).
+        """
         Gamma  = seg["Gamma"]
         Gamma1 = seg.get("Gamma1", Gamma)
         if i == 0:
@@ -601,7 +669,8 @@ class piecewise_eos:
         # h = (e + p) / rho = 1 + a + K Gamma rho^(Gamma-1) / (Gamma - 1)
         lnh_grid = np.log(1.0 + a + K * Gamma * rho_grid ** (Gamma - 1.0) / (Gamma - 1.0))
         cs2_grid = Gamma1 * p_grid / (e_grid + p_grid)
-        return e_grid, p_grid, lnh_grid, cs2_grid
+        cs2_eq_grid = Gamma * p_grid / (e_grid + p_grid)    # dp/de = K Gamma rho^(Gamma-1) / h
+        return e_grid, p_grid, lnh_grid, cs2_grid, cs2_eq_grid
 
 
 class analytic_composition_dependent_eos:

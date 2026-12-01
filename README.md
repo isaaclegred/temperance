@@ -113,7 +113,11 @@ stars[stars["stable"]][["M", "R_km", "C"]]
 Equations of state: `polytropic_eos`, `css_eos`, `piecewise_eos`
 (polytropes, constant-speed-of-sound segments and latent-heat jumps) and
 `interpolated_eos` (a table with `baryon_density`, `pressurec2` and
-`energy_densityc2` columns in g/cm³, and optionally `cs2c2`).
+`energy_densityc2` columns in g/cm³, and optionally `cs2c2`). Each has two
+sound speeds: the adiabatic one (`cs2_of_logenthalpy`, set by `Gamma1` for
+polytropes), which the oscillation modes use, and the equilibrium one,
+dp/de along the EoS (`equilibrium_cs2_of_logenthalpy`), which static
+perturbations such as the tidal Love number use.
 `UniformDensityStellarModel`, `TolmanVIIStellarModel` and
 `PrescribedDensityStellarModel` give EoS-free benchmark stars with the same
 interface.

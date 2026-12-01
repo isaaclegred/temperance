@@ -20,6 +20,10 @@ rho       : np.ndarray  baryon mass density
 p         : np.ndarray  pressure
 Gamma1    : np.ndarray  adiabatic index d ln p / d ln rho |_s
 cs2       : np.ndarray  adiabatic sound speed squared
+equilibrium_cs2
+          : np.ndarray  equilibrium sound speed squared (the slope of the EoS,
+                        defined like cs2); background gradients such as
+                        d rho / dr use it, the perturbations use cs2
 m         : np.ndarray  enclosed gravitational mass
 R         : float       stellar radius (same units as r)
 M         : float       total gravitational mass
@@ -100,6 +104,7 @@ class NewtonianStellarModel:
         self.phi: np.ndarray | None = None
         self.Gamma1: np.ndarray | None = None
         self.cs2: np.ndarray | None = None
+        self.equilibrium_cs2: np.ndarray | None = None
         self.R: float | None = None
         self.M: float | None = None
 
@@ -132,6 +137,8 @@ class NewtonianStellarModel:
         cs2_gr = self.eos.cs2_of_logenthalpy(lnhs)
         self.cs2 = cs2_gr * np.exp(lnhs)   # Newtonian dp/drho
         self.Gamma1 = self.rho / self.p * self.cs2
+        # the same for the slope of the EoS itself
+        self.equilibrium_cs2 = self.eos.equilibrium_cs2_of_logenthalpy(lnhs) * np.exp(lnhs)
 
         # Newtonian gravitational potential: dΦ/dr = m/r², Φ(R) = -M/R
         self.R = float(r[-1])
@@ -148,7 +155,8 @@ class NewtonianStellarModel:
         Parameters
         ----------
         quantity : str
-            Name of a profile attribute ('p', 'rho', 'm', 'phi', 'Gamma1', 'cs2').
+            Name of a profile attribute ('p', 'rho', 'm', 'phi', 'Gamma1', 'cs2',
+            'equilibrium_cs2').
 
         Returns
         -------
@@ -324,6 +332,7 @@ class RelativisticStellarModel(RelativisticProfile):
         self.nu: np.ndarray | None = None    # metric potential nu
         self.Gamma1: np.ndarray | None = None
         self.cs2: np.ndarray | None = None
+        self.equilibrium_cs2: np.ndarray | None = None
         self.lnh: np.ndarray | None = None   # log-enthalpy grid
         self.R: float | None = None
         self.M: float | None = None
@@ -390,6 +399,7 @@ class RelativisticStellarModel(RelativisticProfile):
         self.p = self.eos.p_of_logenthalpy(lnhs)
         self.e = self.eos.e_of_logenthalpy(lnhs)
         self.cs2 = self.eos.cs2_of_logenthalpy(lnhs)
+        self.equilibrium_cs2 = self.eos.equilibrium_cs2_of_logenthalpy(lnhs)
 
         # Adiabatic index: Gamma1 = (rho + p)/p * cs2  in GR
         self.Gamma1 = (self.e + self.p) / self.p * self.cs2
@@ -419,7 +429,7 @@ class PrescribedDensityStellarModel(RelativisticProfile):
     EOS needed.  The central pressure is found by shooting on p(R) = 0, and
     nu by quadrature of d nu / dr (there is no enthalpy to use).
 
-    rho, cs2 and Gamma1 are not defined (None).
+    rho, cs2, equilibrium_cs2 and Gamma1 are not defined (None).
 
     Parameters
     ----------
@@ -434,7 +444,7 @@ class PrescribedDensityStellarModel(RelativisticProfile):
         (ln(1e-8 e_c), ln(1e3 e_c)).
     """
 
-    rho = cs2 = Gamma1 = None
+    rho = cs2 = equilibrium_cs2 = Gamma1 = None
 
     def __init__(self, e_of_r, R: float, *, n_points: int = 4000, p_c_bracket=None):
         r = np.linspace(0.0, R, n_points)
@@ -502,10 +512,10 @@ class UniformDensityStellarModel(RelativisticProfile):
     Uniform-density star (Schwarzschild interior solution), in closed form.
     Requires R/M > 9/4 (Buchdahl).
 
-    rho, cs2 and Gamma1 are not defined (None).
+    rho, cs2, equilibrium_cs2 and Gamma1 are not defined (None).
     """
 
-    rho = cs2 = Gamma1 = None
+    rho = cs2 = equilibrium_cs2 = Gamma1 = None
 
     def __init__(self, R_over_M: float, *, M: float = 1.0, n_points: int = 4000):
         if R_over_M <= 9.0 / 4.0:

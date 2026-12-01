@@ -90,14 +90,60 @@ def all_eos():
     _, table = polytrope_table(200)
     return {
         "polytropic": polytropic_eos(K=123.6, Gamma=2.0),
-        "energy_density_polytrope": energy_density_polytrope(K=50.0, Gamma=2.0, e_max=5e-3),
+        "energy_density_polytrope": energy_density_polytrope(A=50.0, kappa=2.0, e_max=5e-3),
         "css": css_eos(1.0 / 3.0, E0),
         "interpolated": interpolated_eos(table),
         "piecewise": piecewise_eos([
-            {"type": "polytrope", "Gamma": 2.0, "K": 50.0, "e_max": 1e-3},
+            {"type": "polytrope", "kappa": 2.0, "A": 50.0, "e_max": 1e-3},
             {"type": "css", "cs2": 0.5, "e_max": 5e-3},
         ]),
     }
+
+
+@pytest.mark.parametrize("name", list(all_eos()))
+def test_equilibrium_sound_speed_is_the_slope_of_the_eos(name):
+    eos = all_eos()[name]
+    lnh = np.array([0.03, 0.05, 0.07, 0.15, 0.2, 0.25])   # away from the piecewise kink at lnh ~ 0.098
+    step = 1e-6
+    slope = ((eos.p_of_logenthalpy(lnh + step) - eos.p_of_logenthalpy(lnh - step))
+             / (eos.e_of_logenthalpy(lnh + step) - eos.e_of_logenthalpy(lnh - step)))
+    # a linearly interpolated table has a piecewise-constant slope
+    rtol = 0.05 if name == "interpolated" else 1e-4
+    np.testing.assert_allclose(eos.equilibrium_cs2_of_logenthalpy(lnh), slope, rtol=rtol)
+
+
+def stratifiable_eos(Gamma1=None):
+    """The EoSs that take an adiabatic index Gamma1."""
+    extra = {} if Gamma1 is None else {"Gamma1": Gamma1}
+    return {
+        "polytropic": polytropic_eos(K=123.6, Gamma=2.0, **extra),
+        "energy_density_polytrope": energy_density_polytrope(A=50.0, kappa=2.0, e_max=5e-3, **extra),
+        "piecewise": piecewise_eos([
+            {"type": "rest_mass_polytrope", "Gamma": 2.0, "K": 123.6, "rho_max": 1e-3, **extra},
+            {"type": "polytrope", "kappa": 2.5, "e_max": 3e-3, **extra},
+            {"type": "css", "cs2": 0.5, "e_max": 5e-3},
+        ]),
+    }
+
+
+@pytest.mark.parametrize("name", list(stratifiable_eos()))
+def test_gamma1_changes_only_the_adiabatic_sound_speed(name):
+    plain, stratified = stratifiable_eos()[name], stratifiable_eos(Gamma1=3.0)[name]
+    # both polytropic piecewise segments: rest-mass up to lnh ~ 0.22, then energy-density up to ~ 0.70
+    lnh = np.concatenate([np.linspace(0.02, 0.2, 5), np.linspace(0.25, 0.65, 5)])
+    np.testing.assert_allclose(stratified.equilibrium_cs2_of_logenthalpy(lnh),
+                               plain.equilibrium_cs2_of_logenthalpy(lnh), rtol=1e-12)
+    # Gamma1 is d ln p / d ln rho in every EoS: cs2 = Gamma1 p / (e + p)
+    p, e = stratified.p_of_logenthalpy(lnh), stratified.e_of_logenthalpy(lnh)
+    np.testing.assert_allclose(stratified.cs2_of_logenthalpy(lnh), 3.0 * p / (e + p), rtol=1e-6)
+
+
+@pytest.mark.parametrize("name", list(all_eos()))
+def test_isentropic_by_default(name):
+    """Without Gamma1 the adiabatic sound speed is the equilibrium one."""
+    eos = all_eos()[name]
+    lnh = np.linspace(0.02, 0.3, 10)
+    np.testing.assert_allclose(eos.cs2_of_logenthalpy(lnh), eos.equilibrium_cs2_of_logenthalpy(lnh), rtol=1e-12)
 
 
 @pytest.mark.parametrize("name", list(all_eos()))
@@ -151,26 +197,26 @@ def test_piecewise_eos_is_accurate_next_to_segment_boundaries():
     CSS boundary (where cs2 jumps from ~0.1 to 0.6) matches the closed form.
     A single spline over the whole table was off by up to 4% here.
     """
-    eos = piecewise_eos([{"type": "polytrope", "Gamma": 4 / 3, "K": 0.01, "e_max": 1e-4},
-                         {"type": "polytrope", "Gamma": 2.5, "e_max": 5e-4},
+    eos = piecewise_eos([{"type": "polytrope", "kappa": 4 / 3, "A": 0.01, "e_max": 1e-4},
+                         {"type": "polytrope", "kappa": 2.5, "e_max": 5e-4},
                          {"type": "css", "cs2": 0.6, "e_max": 2e-3}])
-    K1, G1, e1 = 0.01, 4 / 3, 1e-4
-    p1 = K1 * e1**G1
-    lnh1 = G1 / (G1 - 1) * np.log(1 + K1 * e1 ** (G1 - 1))
-    G2, e2, cs2 = 2.5, 5e-4, 0.6
-    K2 = p1 / e1**G2
-    p2 = K2 * e2**G2
-    lnh2 = lnh1 + G2 / (G2 - 1) * np.log((1 + K2 * e2 ** (G2 - 1)) / (1 + K2 * e1 ** (G2 - 1)))
+    A1, k1, e1 = 0.01, 4 / 3, 1e-4
+    p1 = A1 * e1**k1
+    lnh1 = k1 / (k1 - 1) * np.log(1 + A1 * e1 ** (k1 - 1))
+    k2, e2, cs2 = 2.5, 5e-4, 0.6
+    A2 = p1 / e1**k2
+    p2 = A2 * e2**k2
+    lnh2 = lnh1 + k2 / (k2 - 1) * np.log((1 + A2 * e2 ** (k2 - 1)) / (1 + A2 * e1 ** (k2 - 1)))
     lnh = lnh2 + np.linspace(1e-4, 1e-2, 50)
     # on the CSS segment: e + p = (e2 + p2) exp((1 + cs2) / cs2 (lnh - lnh2))
     sum_ep = (e2 + p2) * np.exp((1 + cs2) / cs2 * (lnh - lnh2))
     e_exact = (sum_ep - p2 + cs2 * e2) / (1 + cs2)
     np.testing.assert_allclose(eos.e_of_logenthalpy(lnh), e_exact, rtol=1e-8)
     np.testing.assert_allclose(eos.cs2_of_logenthalpy(lnh), cs2, rtol=1e-12)
-    # and on the polytrope side the sound speed is the polytropic one
+    # and on the polytrope side the sound speed is the polytropic one, dp/de = kappa A e^(kappa-1)
     below = lnh2 - 1e-4
     e_b = eos.e_of_logenthalpy(np.array([below]))[0]
-    assert eos.cs2_of_logenthalpy(np.array([below]))[0] == pytest.approx(G2 * K2 * e_b**G2 / (e_b + K2 * e_b**G2), rel=1e-6)
+    assert eos.cs2_of_logenthalpy(np.array([below]))[0] == pytest.approx(k2 * A2 * e_b**(k2 - 1), rel=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +331,8 @@ def test_hybrid_star_matches_quasi_maxwell_ramp(fopt):
     ([{"type": "rest_mass_polytrope", "Gamma": 2.0, "K": 100.0, "rho_max": RHO_T},
       {"type": "jump", "delta_e": -1e-3}, {"type": "css", "cs2": 1.0, "e_max": 0.05}], "positive"),
     ([{"type": "rest_mass_polytrope", "Gamma": 2.0, "rho_max": RHO_T}], "must specify K"),
+    ([{"type": "polytrope", "kappa": 2.0, "e_max": 1e-3}], "must specify A"),
+    ([{"type": "polytrope", "Gamma": 2.0, "K": 50.0, "e_max": 1e-3}], "takes \"kappa\" and \"A\""),
     ([{"type": "rest_mass_polytrope", "Gamma": 2.0, "K": 100.0, "rho_max": RHO_T},
       {"type": "jump", "delta_e": 1e-3}, {"type": "jump", "delta_e": 1e-3},
       {"type": "css", "cs2": 1.0, "e_max": 0.05}], "consecutive"),

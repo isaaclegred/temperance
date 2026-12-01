@@ -98,7 +98,8 @@ def newtonian_solver(lnhc, eos, termination_lnh=1e-14, ell=2, points_to_solve_fo
         eta = state[2]
         v_b = state[3]
         rho = eos.rho_of_logenthalpy(xp.array([lnh]))[0]
-        cs2 = eos.cs2_of_logenthalpy(xp.array([lnh]))[0]
+        # the tidal perturbation is static: the equilibrium sound speed
+        cs2 = eos.equilibrium_cs2_of_logenthalpy(xp.array([lnh]))[0]
 
         v_over_u = v / u
         cf = 1 / v_over_u
