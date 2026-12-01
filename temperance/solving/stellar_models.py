@@ -4,6 +4,8 @@ Stellar structure models for use with the oscillation mode solvers.
 Classes:
   - NewtonianStellarModel : integrates the Newtonian structure equations
   - RelativisticStellarModel : wraps the Lindblom TOV solver in solve_tov.py
+  - RotatingNeutronStar : a RelativisticStellarModel with the Hartle-Thorne
+    slow-rotation corrections (moment of inertia, quadrupole, oblateness)
   - UniformDensityStellarModel, TolmanVIIStellarModel,
     PrescribedDensityStellarModel : relativistic stars without an EOS
     (closed form, or a prescribed e(r)), useful as benchmarks
@@ -47,9 +49,12 @@ import scipy.integrate
 import scipy.interpolate
 import scipy.optimize
 
-from .solve_relativistic import lindblom_solver
+from .solve_relativistic import (
+    lindblom_solver, hartle_thorne_solver, hartle_thorne_global_properties, hartle_thorne_profiles,
+)
 from .solve_newtonian_structure import newtonian_solver
 from .analytic_eos import polytropic_eos, interpolated_eos, css_eos, piecewise_eos
+from ..utilities.units import OMEGA_TO_HZ
 
 
 # ---------------------------------------------------------------------------
@@ -362,8 +367,20 @@ class RelativisticStellarModel(RelativisticProfile):
         return float(self.e[0])
 
     def solve(self) -> None:
+        """Call lindblom_solver and unpack the solution into physical profile arrays."""
+        lnhs, sols = lindblom_solver(
+            self.lnh_c,
+            self.eos,
+            termination_lnh=self.termination_lnh,
+            points_to_solve_for=self.n_points,
+            lnh_grid=self.lnh_grid,
+        )
+        self._set_structure(lnhs, sols)
+
+    def _set_structure(self, lnhs, sols) -> None:
         """
-        Call lindblom_solver and unpack the solution into physical profile arrays.
+        Unpack a Lindblom solution (columns u = r^2 and v = m/r first) on the
+        log-enthalpy grid lnhs into the profile arrays.
 
         Metric potentials
         -----------------
@@ -378,14 +395,6 @@ class RelativisticStellarModel(RelativisticProfile):
 
         so no quadrature of d nu / dr is needed.
         """
-        lnhs, sols = lindblom_solver(
-            self.lnh_c,
-            self.eos,
-            termination_lnh=self.termination_lnh,
-            points_to_solve_for=self.n_points,
-            lnh_grid=self.lnh_grid,
-        )
-
         u = sols[:, 0]        # r^2
         v = sols[:, 1]        # m(r)/r
 
@@ -417,6 +426,123 @@ class RelativisticStellarModel(RelativisticProfile):
         m_r = float(np.interp(r, self.r, self.m))
         p_r = float(np.interp(r, self.r, self.p))
         return (m_r + 4.0 * np.pi * r**3 * p_r) / (r**2 * (1.0 - 2.0 * m_r / r))
+
+
+# ---------------------------------------------------------------------------
+# Slowly rotating star (Hartle-Thorne)
+# ---------------------------------------------------------------------------
+
+class RotatingNeutronStar(RelativisticStellarModel):
+    """
+    A slowly, uniformly rotating star in the Hartle (1967) / Hartle & Thorne
+    (1968) expansion, compared with the non-rotating star of the same
+    central density.
+
+    Constructed exactly like RelativisticStellarModel (rho_c or lnh_c,
+    from_logenthalpy, from_central_pressure, n_points, termination_lnh,
+    lnh_grid), whose profile arrays and accessors describe the non-rotating
+    background; they come from the same integration as the rotational
+    corrections (solve_relativistic.hartle_thorne_solver).  All quantities
+    are in geometric units, with Omega in units of 1/Msun
+    (temperance.utilities.units.OMEGA_TO_HZ converts to Hz).
+
+    Attributes, independent of the spin
+    -----------------------------------
+    I, I_bar        moment of inertia J/Omega (Msun^3), and I / M^3
+    Q_bar           -Q / (M^3 chi^2), chi = J / M^2
+    Lambda          tidal deformability of the non-rotating star
+    M_baryon        baryon mass of the non-rotating star
+    omega_c         frame-dragging angular velocity at the centre over Omega
+    varpi, frame_dragging
+                    profiles of (Omega - omega) / Omega and omega / Omega
+
+    Per unit Omega^2
+    ----------------
+    delta_M                     change of the gravitational mass
+    delta_R_eq, delta_R_pol     changes of the circumferential equatorial and
+                                polar radii
+    Q                           quadrupole moment (negative: oblate)
+    h2, k2, m0, p0              profiles of the metric and pressure perturbations
+
+    ``at_frequency(f_hz)`` and ``at_angular_velocity(Omega)`` give the star at
+    a spin; ``as_dict()`` the spin-independent summary (so that
+    sequences.solve_sequence can expand it into columns).
+
+    Limitations (draft)
+    -------------------
+    - Second order in Omega: good well below mass shedding (roughly
+      Omega / Omega_K < 0.5).  At 200-350 Hz the radius change comes out
+      about 10-15% below fits to full-GR models (todo/hartle_thorne.md).
+    - No jump conditions yet: with a first-order phase transition or a
+      self-bound surface, Lambda and the l = 0 corrections (delta_M,
+      delta_R_eq, delta_R_pol) may be incorrect, and the solver warns.  The
+      moment of inertia and the quadrupole need no jump conditions.
+    - delta_M_baryon (the change of baryon mass) is not computed yet.
+    """
+
+    #: The spin-independent summary returned by as_dict
+    SUMMARY = ("M", "R", "C", "M_baryon", "Lambda", "I", "I_bar", "omega_c",
+               "Q", "Q_bar", "delta_M", "delta_R_eq", "delta_R_pol")
+
+    def solve(self) -> None:
+        """Integrate the TOV and Hartle-Thorne equations and unpack both."""
+        lnhs, sols = hartle_thorne_solver(
+            self.lnh_c,
+            self.eos,
+            termination_lnh=self.termination_lnh,
+            points_to_solve_for=self.n_points,
+            lnh_grid=self.lnh_grid,
+        )
+        self._set_structure(lnhs, sols)
+        self.hartle_thorne_solution = sols
+
+        properties = hartle_thorne_global_properties(lnhs, sols)
+        for key in ("M_baryon", "Lambda", "I", "I_bar", "omega_c", "Q", "Q_bar",
+                    "delta_M", "delta_R_eq", "delta_R_pol"):
+            setattr(self, key, properties[key])
+
+        profiles = hartle_thorne_profiles(lnhs, sols)
+        self.varpi = profiles["varpi"]
+        self.frame_dragging = profiles["omega"]
+        for key in ("h2", "k2", "m0", "p0"):
+            setattr(self, key, profiles[key])
+
+    def frame_dragging_of_r(self, r):
+        """omega(r) / Omega for all r > 0: interpolated inside, 2 I / r^3 outside."""
+        r = np.asarray(r, dtype=float)
+        inside = np.interp(np.clip(r, self.r[0], self.R), self.r, self.frame_dragging)
+        with np.errstate(divide="ignore"):
+            return np.where(r <= self.R, inside, 2.0 * self.I / r**3)
+
+    def at_angular_velocity(self, Omega: float) -> dict:
+        """
+        The star spinning at angular velocity Omega (1/Msun), at the same
+        central density: Omega, frequency [Hz], M, R_eq, R_pol, J, chi = J/M^2,
+        Q and the eccentricity sqrt(1 - (R_pol/R_eq)^2).
+        """
+        Omega2 = Omega**2
+        R_eq = self.R + self.delta_R_eq * Omega2
+        R_pol = self.R + self.delta_R_pol * Omega2
+        J = self.I * Omega
+        return {
+            "Omega": Omega,
+            "frequency": Omega * OMEGA_TO_HZ,
+            "M": self.M + self.delta_M * Omega2,
+            "R_eq": R_eq,
+            "R_pol": R_pol,
+            "J": J,
+            "chi": J / self.M**2,
+            "Q": self.Q * Omega2,
+            "eccentricity": float(np.sqrt(max(1.0 - (R_pol / R_eq) ** 2, 0.0))),
+        }
+
+    def at_frequency(self, f_hz: float) -> dict:
+        """The star spinning at frequency f_hz (Hz); see at_angular_velocity."""
+        return self.at_angular_velocity(f_hz / OMEGA_TO_HZ)
+
+    def as_dict(self) -> dict:
+        """The spin-independent summary (SUMMARY attributes)."""
+        return {key: float(getattr(self, key)) for key in self.SUMMARY}
 
 
 # ---------------------------------------------------------------------------

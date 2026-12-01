@@ -27,7 +27,7 @@ only used by the legacy `UniversalityEoSPriorSet` and by
 |---|---|
 | `temperance.core` | `EoSPosterior` and `WeightColumn` (`result`); weighted statistics (`weights`); KDEs (`kde`); mass populations (`populations`) |
 | `temperance.sampling` | Sets of EoS draws (`eos_prior`: `EoSPriorSet`, `EoSPriorH5`, `EoSPriorFamily`, `Extraction`); radial stability (`stability`) |
-| `temperance.solving` | EoS models (`analytic_eos`); TOV solver (`solve_relativistic`); stellar models (`stellar_models`); sequences of stars (`sequences`); oscillation modes (`solve_oscillations`) |
+| `temperance.solving` | EoS models (`analytic_eos`); TOV and slow-rotation (Hartle–Thorne) solvers (`solve_relativistic`); stellar models (`stellar_models`); sequences of stars (`sequences`); oscillation modes (`solve_oscillations`) |
 | `temperance.weighing` | Likelihood weights from observations: pulsar masses (`weigh_by_pulsar`, with likelihoods from `pulsar_measurements`), mass–radius and GW data via density estimates (`weigh_by_density_estimate`) |
 | `temperance.datasets` | Tables of published pulsar masses, NICER mass–radius results and GW events, with links to their posterior samples (see [its README](temperance/datasets/README.md)) |
 | `temperance.plotting` | Corner plots (`corner`), credible envelopes (`get_quantiles`, `envelope`) |
@@ -116,11 +116,29 @@ Equations of state: `polytropic_eos`, `css_eos`, `piecewise_eos`
 `energy_densityc2` columns in g/cm³, and optionally `cs2c2`). Each has two
 sound speeds: the adiabatic one (`cs2_of_logenthalpy`, set by `Gamma1` for
 polytropes), which the oscillation modes use, and the equilibrium one,
-dp/de along the EoS (`equilibrium_cs2_of_logenthalpy`), which static
-perturbations such as the tidal Love number use.
+dp/de along the EoS (`equilibrium_cs2_of_logenthalpy`), which the static
+perturbations use (Love numbers, Hartle–Thorne rotation).
 `UniformDensityStellarModel`, `TolmanVIIStellarModel` and
 `PrescribedDensityStellarModel` give EoS-free benchmark stars with the same
 interface.
+
+`RotatingNeutronStar` (a draft) adds Hartle–Thorne slow rotation to a
+`RelativisticStellarModel`. It gives the moment of inertia, the
+spin-induced quadrupole and the changes of mass and radius, and
+`at_frequency(f_hz)` evaluates the star at a given spin:
+
+```python
+from temperance.solving.stellar_models import RotatingNeutronStar
+
+star = RotatingNeutronStar.from_logenthalpy(eos, 0.3)
+star.I, star.I_bar, star.Q_bar, star.Lambda
+star.at_frequency(346.5)          # M, R_eq, R_pol, J, chi, Q, eccentricity
+```
+
+Jumps in the energy density (first-order transitions in `piecewise_eos`,
+or the surface of a self-bound star) need jump conditions. The Love number
+and the l = 0 rotational corrections don't have them yet, so temperance
+warns when a star contains such a jump.
 
 ### Evaluate something expensive on many EoSs
 
