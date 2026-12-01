@@ -101,6 +101,48 @@ def all_eos():
 
 
 @pytest.mark.parametrize("name", list(all_eos()))
+def test_equilibrium_sound_speed_is_the_slope_of_the_eos(name):
+    eos = all_eos()[name]
+    lnh = np.array([0.03, 0.05, 0.07, 0.15, 0.2, 0.25])   # away from the piecewise kink at lnh ~ 0.098
+    step = 1e-6
+    slope = ((eos.p_of_logenthalpy(lnh + step) - eos.p_of_logenthalpy(lnh - step))
+             / (eos.e_of_logenthalpy(lnh + step) - eos.e_of_logenthalpy(lnh - step)))
+    # a linearly interpolated table has a piecewise-constant slope
+    rtol = 0.05 if name == "interpolated" else 1e-4
+    np.testing.assert_allclose(eos.equilibrium_cs2_of_logenthalpy(lnh), slope, rtol=rtol)
+
+
+def stratifiable_eos(Gamma1=None):
+    """The EoSs that take an adiabatic index Gamma1."""
+    extra = {} if Gamma1 is None else {"Gamma1": Gamma1}
+    return {
+        "polytropic": polytropic_eos(K=123.6, Gamma=2.0, **extra),
+        "energy_density_polytrope": energy_density_polytrope(K=50.0, Gamma=2.0, e_max=5e-3, **extra),
+        "piecewise": piecewise_eos([
+            {"type": "rest_mass_polytrope", "Gamma": 2.0, "K": 123.6, "rho_max": 1e-3, **extra},
+            {"type": "polytrope", "Gamma": 2.5, "e_max": 3e-3, **extra},
+            {"type": "css", "cs2": 0.5, "e_max": 5e-3},
+        ]),
+    }
+
+
+@pytest.mark.parametrize("name", list(stratifiable_eos()))
+def test_gamma1_changes_only_the_adiabatic_sound_speed(name):
+    plain, stratified = stratifiable_eos()[name], stratifiable_eos(Gamma1=3.0)[name]
+    lnh = np.linspace(0.02, 0.2, 10)          # inside the first piecewise segment (up to lnh ~ 0.22)
+    np.testing.assert_allclose(stratified.equilibrium_cs2_of_logenthalpy(lnh),
+                               plain.equilibrium_cs2_of_logenthalpy(lnh), rtol=1e-12)
+    np.testing.assert_allclose(stratified.cs2_of_logenthalpy(lnh) / plain.cs2_of_logenthalpy(lnh),
+                               3.0 / 2.0, rtol=1e-12)
+
+
+def test_tables_and_css_have_one_sound_speed():
+    lnh = np.linspace(0.02, 0.3, 10)
+    for eos in (all_eos()["interpolated"], all_eos()["css"]):
+        np.testing.assert_array_equal(eos.equilibrium_cs2_of_logenthalpy(lnh), eos.cs2_of_logenthalpy(lnh))
+
+
+@pytest.mark.parametrize("name", list(all_eos()))
 def test_logenthalpy_of_p_inverts_p_of_logenthalpy(name):
     eos = all_eos()[name]
     lnh = np.linspace(0.05, 0.3, 6)

@@ -216,6 +216,14 @@ class TestNewtonianSolver:
         assert np.all(family["R"] > 0)
 
 
+@pytest.mark.parametrize("solver", [lindblom_solver, newtonian_solver])
+def test_tidal_solvers_use_the_equilibrium_sound_speed(solver):
+    """Gamma1 changes only the adiabatic sound speed, which a static tide must not see."""
+    plain = polytropic_eos(K=POLY_K, Gamma=POLY_GAMMA)
+    stratified = polytropic_eos(K=POLY_K, Gamma=POLY_GAMMA, Gamma1=2.5)
+    np.testing.assert_allclose(solver(0.2, stratified)[1], solver(0.2, plain)[1], rtol=1e-12)
+
+
 def test_lindblom_solver_quiet_by_default(capsys):
     eos = polytropic_eos(K=123.6, Gamma=2.0)
     lnhc = eos.logenthalpy_of_rho(np.array([3 * 0.00045]))[0]

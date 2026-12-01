@@ -21,6 +21,15 @@ The TOV equations in this form are (Lindblom 1992, Eqs. 4-5):
 
 with the common factor  cf = (1-2v) / (4π p + v/u).
 
+Sound speed
+-----------
+The tidal perturbation is static: it connects neighbouring equilibrium
+stars, so the perturbed energy density follows the background EoS.  The
+solver therefore uses the equilibrium sound speed
+eos.equilibrium_cs2_of_logenthalpy (dp/de along the EoS), not the adiabatic
+eos.cs2_of_logenthalpy that the oscillation modes use; the two differ when
+an EoS has an adiabatic index Gamma1 different from its equilibrium one.
+
 Units
 -----
 All quantities in geometric units (G = c = 1).  Radii are in units where
@@ -98,7 +107,8 @@ def lindblom_tidal_deformability_rhs(eta, u, du, v, e, p, one_over_cs2, ell=2):
     p : float
         Pressure at the current point.
     one_over_cs2 : float
-        Inverse adiabatic sound speed squared (1/cs²).
+        Inverse equilibrium sound speed squared, de/dp along the EoS (not
+        the adiabatic one; see the module docstring).
     ell : int
         Tidal harmonic (default 2 for quadrupole).
 
@@ -138,8 +148,8 @@ def lindblom_solver(lnhc, eos, termination_lnh=1e-14, ell=2, points_to_solve_for
     lnhc : float
         Central log-enthalpy (lnh at r=0).
     eos : EOS object
-        Must implement e_of_logenthalpy, p_of_logenthalpy, cs2_of_logenthalpy,
-        rho_of_logenthalpy.
+        Must implement e_of_logenthalpy, p_of_logenthalpy,
+        equilibrium_cs2_of_logenthalpy, rho_of_logenthalpy.
     termination_lnh : float
         Log-enthalpy value where integration stops (proxy for the stellar
         surface, where lnh → 0).  Default 1e-14.
@@ -185,7 +195,7 @@ def lindblom_solver(lnhc, eos, termination_lnh=1e-14, ell=2, points_to_solve_for
         u, v, eta, v_b = state[0], state[1], state[2], state[3]
         p   = eos.p_of_logenthalpy(xp.array([lnh]))[0]
         e   = eos.e_of_logenthalpy(xp.array([lnh]))[0]
-        cs2 = eos.cs2_of_logenthalpy(xp.array([lnh]))[0]
+        cs2 = eos.equilibrium_cs2_of_logenthalpy(xp.array([lnh]))[0]
         rho = eos.rho_of_logenthalpy(xp.array([lnh]))[0]
 
         v_over_u = v / u
