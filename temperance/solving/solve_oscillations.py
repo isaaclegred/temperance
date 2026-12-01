@@ -91,7 +91,11 @@ class NewtonianModes:
     Parameters
     ----------
     stellar_model : NewtonianStellarModel
-        Solved Newtonian structure model providing r, rho, p, Gamma1, phi.
+        Solved Newtonian structure model providing r, rho, p, m, Gamma1 and
+        equilibrium_cs2.  The perturbations are adiabatic (Gamma1); gradients
+        of the background, such as d rho / dr in the Brunt-Vaisala frequency,
+        follow the EoS (equilibrium_cs2), so a star with Gamma1 different from
+        its equilibrium index is stratified.
     cowling : bool
         If True, freeze gravitational potential perturbations (Cowling
         approximation).  Faster but less accurate, especially for g-modes.
@@ -109,7 +113,7 @@ class NewtonianModes:
         self._rho_i    = scipy.interpolate.interp1d(m.r, m.rho,    **kw)
         self._p_i      = scipy.interpolate.interp1d(m.r, m.p,      **kw)
         self._m_i      = scipy.interpolate.interp1d(m.r, m.m,      **kw)
-        self._cs2_i    = scipy.interpolate.interp1d(m.r, m.cs2,    **kw)
+        self._equilibrium_cs2_i = scipy.interpolate.interp1d(m.r, m.equilibrium_cs2, **kw)
         self._Gamma1_i = scipy.interpolate.interp1d(m.r, m.Gamma1, **kw)
 
     # ------------------------------------------------------------------
@@ -133,17 +137,20 @@ class NewtonianModes:
         ---------
             dy1/dr = y2 / (Gamma1*p) - 2*y1/r
             dy2/dr = + 4/r * dp/dr * y1 - omega^2 * rho * y1 [- 4*pi*rho^2*y1 if Cowling]
-            dy4/dr = 4*pi*(rho*g/cs^2*y1 - rho/(Gamma1*p)*y2) - 2*y4/r
+            dy4/dr = 4*pi*(rho*g/cs_eq^2*y1 - rho/(Gamma1*p)*y2) - 2*y4/r
                                                        [only in full case]
 
         The 4*pi*rho term in dy2 comes from d(g)/dr in the *background* Poisson
-        equation and is present in both Cowling and full versions.
+        equation and is present in both Cowling and full versions.  In dy4 the
+        Eulerian density perturbation is Delta rho - xi_r d rho/dr, where the
+        background gradient d rho/dr = -rho g / cs_eq^2 uses the equilibrium
+        sound speed.
         """
         rho = float(self._rho_i(r))
         p   = float(self._p_i(r))
         G1  = float(self._Gamma1_i(r))
         m_r = float(self._m_i(r))
-        cs2 = float(self._cs2_i(r))
+        cs2 = float(self._equilibrium_cs2_i(r))
 
         g   = m_r / r**2
         G1p = G1 * p
@@ -411,14 +418,16 @@ class NewtonianModes:
         p   = float(self._p_i(r))
         G1  = float(self._Gamma1_i(r))
         m_r = float(self._m_i(r))
-        cs2 = float(self._cs2_i(r))
+        cs2 = float(self._equilibrium_cs2_i(r))
 
         # Christensen-Dalsgaard structure coefficients (G=1, Newtonian)
         # V_g = -1/Gamma1 * dlnp/dlnr = G m rho / (Gamma1 p r)
         V_g = m_r * rho / (G1 * p * r)
         # U = c1 = 4 pi r^3 rho / m
         U   = 4.0 * np.pi * r**3 * rho / m_r
-        # A = 1/Gamma1 dlnp/dlnr - dlnrho/dlnr; using HSE and drho/dr = dp/(cs2 dr)
+        # A = 1/Gamma1 dlnp/dlnr - dlnrho/dlnr; using HSE and drho/dr = dp/(cs2 dr),
+        # with the background gradient along the EoS (equilibrium cs2).  A = N^2 r / g
+        # vanishes when Gamma1 equals the equilibrium index and is > 0 when stably stratified.
         A   = m_r / r * (1.0 / cs2 - rho / (G1 * p))
         # eta = l(l+1) g / (omega^2 r) = l(l+1) m / (omega^2 r^3)
         ll1 = ell * (ell + 1)
