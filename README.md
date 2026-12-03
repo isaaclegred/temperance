@@ -135,6 +135,21 @@ star.I, star.I_bar, star.Q_bar, star.Lambda
 star.at_frequency(346.5)          # M, R_eq, R_pol, J, chi, Q, eccentricity
 ```
 
+`RelativisticModes` (in `solving/solve_oscillations.py`) gives the radial
+modes and the axial (odd-parity) quasinormal modes of any spherically
+symmetric star: the strongly damped curvature and interface w-modes, and the
+long-lived modes trapped in the potential well of an ultracompact star
+(R < 3M). Frequencies are complex, in units of 1/M☉:
+
+```python
+from temperance.solving.solve_oscillations import RelativisticModes
+from temperance.utilities.units import OMEGA_TO_HZ, MSUN_TO_S
+
+static = RelativisticStellarModel.from_logenthalpy(eos, 0.3)
+modes = RelativisticModes(static).axial_modes(ell=2)   # sorted by Re(omega)
+[(m.omega.real * OMEGA_TO_HZ, m.damping_time * MSUN_TO_S, m.quality_factor) for m in modes]
+```
+
 Jumps in the energy density (first-order transitions in `piecewise_eos`,
 or the surface of a self-bound star) need jump conditions. The Love number
 and the l = 0 rotational corrections don't have them yet, so temperance
