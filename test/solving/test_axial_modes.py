@@ -159,6 +159,68 @@ def test_wkb_agrees_with_solver_for_fundamental(ultracompact):
     assert fundamental.solver_info["wkb_Q"] == pytest.approx(fundamental.quality_factor, rel=0.3)
 
 
+@pytest.fixture(scope="module")
+def ultracompact_l6(ultracompact):
+    """The same star at l = 6: its two longest-lived trapped modes have Q > 1e10."""
+    modes = ultracompact[0]
+    return modes, modes.trapped_axial_modes(6)[1]
+
+
+def test_flux_Q_agrees_with_resolved_roots(ultracompact, ultracompact_l6):
+    _, _, (fundamental, _) = ultracompact
+    assert fundamental.solver_info["quality_factor_method"] == "root"
+    assert fundamental.solver_info["flux_Q"] == pytest.approx(fundamental.quality_factor, rel=1e-3)
+    # the flux identity is exact up to O(1/Q); the root resolves Im(omega) up to Q ~ 1e10
+    resolved = [mode for mode in ultracompact_l6[1] if 1e4 < mode.quality_factor < 1e10]
+    assert len(resolved) >= 3
+    for mode in resolved:
+        assert mode.solver_info["quality_factor_method"] == "root"
+        assert mode.solver_info["flux_Q"] == pytest.approx(mode.quality_factor, rel=1e-3)
+
+
+def test_high_Q_trapped_modes_take_Q_from_the_flux_identity(ultracompact_l6):
+    modes, trapped = ultracompact_l6
+    high = [mode for mode in trapped if mode.quality_factor > modes.trapped_root_Q_max]
+    assert len(high) == 2 and high[0].quality_factor == pytest.approx(9.854e12, rel=1e-3)
+    for mode in high:
+        info = mode.solver_info
+        assert info["quality_factor_method"] == "flux" and mode.quality_factor == info["flux_Q"]
+        assert mode.omega.real == info["root_omega"].real
+        assert mode.quality_factor == pytest.approx(mode.omega.real / (-2 * mode.omega.imag))
+        assert mode.damping_time == pytest.approx(1 / abs(mode.omega.imag))
+        assert info["wkb_Q"] == pytest.approx(mode.quality_factor, rel=0.3)
+
+
+def test_flux_Q_does_not_depend_on_small_frequency_errors(ultracompact_l6):
+    # matched inside the well; matching at the surface, which lies under the
+    # barrier here, changes Q by ~3% for this 1e-6 shift
+    modes, trapped = ultracompact_l6
+    fundamental = trapped[0]
+    shifted = modes.flux_quality_factor(fundamental.omega.real * (1 + 1e-6), 6)
+    assert shifted == pytest.approx(fundamental.quality_factor, rel=1e-3)
+
+
+def test_quality_factor_fallbacks(ultracompact, monkeypatch):
+    _, _, (fundamental, _) = ultracompact
+    modes = RelativisticModes(UniformDensityStellarModel(2.3))
+    modes.trapped_root_Q_max = 1e3                   # pretend the root cannot resolve Q ~ 1e4
+    mode = modes.find_axial_mode(fundamental.omega, 2)
+    assert mode.solver_info["quality_factor_method"] == "flux"
+    assert mode.quality_factor == mode.solver_info["flux_Q"]
+    monkeypatch.setattr(modes, "flux_quality_factor", lambda *args, **kwargs: np.nan)
+    mode = modes.find_axial_mode(fundamental.omega, 2)
+    assert mode.solver_info["quality_factor_method"] == "wkb"
+    assert mode.quality_factor == mode.solver_info["wkb_Q"]
+    assert mode.omega.imag == pytest.approx(-mode.omega.real / (2 * mode.quality_factor))
+
+
+def test_untrapped_modes_keep_the_root(weakly_compact):
+    for mode in weakly_compact[1]:
+        assert mode.solver_info["quality_factor_method"] == "root"
+        assert np.isnan(mode.solver_info["flux_Q"])
+        assert mode.omega == mode.solver_info["root_omega"]
+
+
 def test_trapped_modes_are_cached_copies(ultracompact):
     modes, _, trapped = ultracompact
     again = modes.trapped_axial_modes(2, n_scan=80)[1]
