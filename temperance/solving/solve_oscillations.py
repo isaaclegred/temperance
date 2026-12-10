@@ -980,6 +980,13 @@ class RelativisticModes:
         If False, freeze metric perturbations (GR Cowling approximation).
     """
 
+    # Above this Q the root of axial_wronskian no longer resolves Im(omega):
+    # the leakage is a ~1/Q effect in the Wronskian, whose noise floor is
+    # ~1e-10 to 1e-12.  Trapped modes beyond it (or whose root has Im(omega)
+    # >= 0) take Q from flux_quality_factor instead, or failing that from
+    # the WKB estimate; solver_info["quality_factor_method"] says which.
+    trapped_root_Q_max = 1e10
+
     def __init__(self, stellar_model: RelativisticStellarModel, *, include_spacetime: bool = True):
         self.model = stellar_model
         self.include_spacetime = include_spacetime
@@ -1428,13 +1435,90 @@ class RelativisticModes:
         phase, _ = self.wkb(np.sqrt(well.V_max) * (1 - 1e-6), ell, well)
         return phase / np.pi
 
+    def flux_quality_factor(self, omega_r: float, ell: int, well: PotentialWell | None = None,
+                            rtol: float = 1e-11) -> float:
+        """
+        Q of a mode trapped in the potential well, from the flux identity at
+        the real frequency omega_r = Re(omega); exact up to O(1/Q).
+
+        For a mode, d/dr* Im(Z* dZ/dr*) = -Im(omega^2) |Z|^2.  Integrated
+        from the centre to a radius r_b beyond the barrier,
+            Q = Re(omega) / (2 |Im(omega)|) = omega_r^2 N / F,
+            N = int_0^{r_b} |Z|^2 dr*,   F = Im(Z* dZ/dr*)(r_b),
+        F being the flux carried away by the outgoing wave.  Z is the
+        outgoing solution at omega_r, integrated inward from r_b through the
+        barrier (its growing, stable direction) to the bottom of the well,
+        and continued to the centre by the regular solution matched there.
+        The tunnelling factor ~Q then appears as the size of a computed
+        solution, not as a cancellation, so this works at any Q; the root of
+        axial_wronskian resolves Im(omega) only while 1/Q is above its noise
+        floor (Q <~ 1e10).  The match has to be inside the well: the surface
+        of an ultracompact star can lie under the barrier at the mode
+        frequency, where matching would amplify any error in omega_r
+        exponentially.
+
+        Returns nan if there is no well or an integration fails.
+        """
+        well = well or self.find_potential_well(ell)
+        if not well.exists:
+            return np.nan
+        M, R = self.model.M, self.model.R
+        L, w2 = ell * (ell + 1), float(omega_r) ** 2
+        V_i, g_i = self._axial_interior(ell)
+        R_in = R * (1.0 - 1e-12)
+
+        def interior(r, y):                                  # y = (Z, dZ/dr*, N)
+            g = g_i(r)
+            return [g * y[1], g * (V_i(r) - w2) * y[0], g * abs(y[0]) ** 2]
+
+        def exterior(r, y):
+            f = 1.0 - 2.0 * M / r
+            V = f * (L / r**2 - 6.0 * M / r**3)
+            return [y[1] / f, (V - w2) * y[0] / f, abs(y[0]) ** 2 / f]
+
+        def carry(y, a, b):
+            """Integrate (Z, dZ/dr*, N) from r = a to b, switching equations at the surface."""
+            pieces = [(0.0, R_in, interior), (R_in, np.inf, exterior)]
+            for lo, hi, rhs in (pieces if b > a else pieces[::-1]):
+                start, end = np.clip(a, lo, hi), np.clip(b, lo, hi)
+                if start != end:
+                    sol = scipy.integrate.solve_ivp(rhs, (start, end), y, method="DOP853", rtol=rtol, atol=1e-30)
+                    if not sol.success:
+                        return None
+                    y = sol.y[:, -1]
+            return y
+
+        r_b, r_m, r0 = max(1.5 * well.r_max, R), min(well.r_min, R_in), R * 1e-4
+        Zb, Yb = regge_wheeler_outgoing(complex(omega_r), ell, M, r_b, rtol=rtol)
+        flux = (np.conj(Zb) * Yb).imag
+        outgoing = carry(np.array([Zb, Yb, 0.0], dtype=complex), r_b, r_m)
+        # regular solution, normalised to Z(r0) = 1
+        regular = carry(np.array([1.0, (ell + 1) / r0 * np.exp(float(self.model.nu_of_r(r0))), 0.0],
+                                 dtype=complex), r0, r_m)
+        if outgoing is None or regular is None:
+            return np.nan
+        # least-squares match of (Z, dZ/dr* / omega); they agree to O(1/Q) at a mode
+        (Zo, Yo, N_o), (Zu, Yu, N_u) = outgoing, regular
+        scale = (Zo * np.conj(Zu) + Yo * np.conj(Yu) / w2) / (abs(Zu) ** 2 + abs(Yu) ** 2 / w2)
+        N = abs(scale) ** 2 * N_u.real - N_o.real            # N_o accumulated inward, so it is negative
+        Q = w2 * N / flux
+        return float(Q) if np.isfinite(Q) and Q > 0 else np.nan
+
     def find_axial_mode(self, omega_guess: complex, ell: int, *, well: PotentialWell | None = None,
                         tol: float = 1e-12, residual_tol: float = 1e-7) -> OscillationMode:
         """
         Refine an axial quasinormal mode from a complex frequency guess (a
         root of axial_wronskian) and characterise it: quality factor,
         whether it is trapped in the potential well, node count of the
-        interior eigenfunction and the WKB estimate of Q.
+        interior eigenfunction and, for a trapped mode, the flux-identity
+        and WKB estimates of Q (solver_info "flux_Q", "wkb_Q").
+
+        Q and Im(omega) come from the root unless the mode is trapped and
+        the root's Q exceeds trapped_root_Q_max (or its Im(omega) >= 0),
+        where the root no longer resolves Im(omega).  Then Im(omega) is set
+        to -Re(omega) / (2 Q) with Q from flux_quality_factor, or from WKB if
+        that fails; solver_info["quality_factor_method"] is "root", "flux" or
+        "wkb", and solver_info["root_omega"] keeps the root itself.
 
         The Wronskian is analytic in omega up to a positive normalisation,
         so a complex secant iteration converges in a few steps; if it does
@@ -1500,6 +1584,7 @@ class RelativisticModes:
         return best[1], False
 
     def _characterise_axial_mode(self, omega, ell, well, converged, residual_value=np.nan):
+        root_omega = omega
         Q = omega.real / (-2.0 * omega.imag) if omega.imag < 0 else np.inf
         trapped = bool(well.exists and well.V_min < omega.real**2 < well.V_max)
         r_in = np.linspace(self.model.R * 1e-4, self.model.R * (1 - 1e-12), 800)
@@ -1515,6 +1600,16 @@ class RelativisticModes:
             scale = Z_in[-1] / Z_out[0] if Z_out[0] != 0 else 1.0
             ratio = float(np.max(abs(Z_in)) / max(abs(Z_out[-1] * scale), 1e-300))
         _, wkb_Q = self.wkb(omega.real, ell, well) if well.exists else (np.nan, np.nan)
+        flux_Q = self.flux_quality_factor(omega.real, ell, well) if trapped else np.nan
+        method = "root"
+        if trapped and not Q <= self.trapped_root_Q_max:
+            # the root's Im(omega) is lost in the Wronskian's noise (or has the
+            # wrong sign): take Q from the flux identity, else from WKB
+            estimate, method = (flux_Q, "flux") if np.isfinite(flux_Q) and flux_Q > 0 else (wkb_Q, "wkb")
+            if np.isfinite(estimate) and estimate > 0:
+                Q, omega = estimate, complex(omega.real, -omega.real / (2.0 * estimate))
+            else:
+                method = "root"
         return OscillationMode(
             ell=ell, m=0, n=nodes,
             omega=omega,
@@ -1526,7 +1621,9 @@ class RelativisticModes:
             trapped=trapped,
             solver_info={"parity": "odd", "converged": converged, "wronskian": residual_value,
                          "n_nodes": nodes,
-                         "well_amplitude_ratio": ratio, "wkb_Q": float(wkb_Q)},
+                         "well_amplitude_ratio": ratio, "wkb_Q": float(wkb_Q),
+                         "flux_Q": float(flux_Q), "quality_factor_method": method,
+                         "root_omega": root_omega},
         )
 
     def trapped_axial_modes(self, ell: int, *, n_scan: int = 150, max_modes: int = 20,
@@ -1540,6 +1637,8 @@ class RelativisticModes:
         skips the (expensive) search when the Bohr-Sommerfeld phase of the
         whole well is below that many pi; the n = 0 quasi-bound state needs
         about 0.5 pi, the margin guards against WKB error at low ell.
+        Above Q ~ 1e10 the quality factors come from flux_quality_factor
+        (see find_axial_mode).
 
         The result is cached per (ell, settings); the modes returned are
         copies, so changing them does not affect later calls.
