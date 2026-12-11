@@ -58,6 +58,9 @@ from .spacetimes import as_spacetime
 
 KINDS = {"timelike": -1.0, "null": 0.0, "spacelike": 1.0}
 _STEP_OFF = 1e-7      # first step off a breakpoint, as a fraction of its radius
+_ON = 1e-10           # a point within this fraction of a breakpoint's radius is on it
+_SIDE = 1e-13         # the right-hand side at a breakpoint is evaluated this far onto the segment's side,
+_PAST = 1e-8          # as it is at a point at most this far past it
 
 
 # ---------------------------------------------------------------------------
@@ -381,7 +384,9 @@ def solve_geodesic(spacetime, x0, u0, affine_end: float, *, kind: str | None = N
         The integration restarts at each crossing of a breakpoint of the
         spacetime (e.g. a stellar surface), so that no step straddles the
         jump in the metric derivatives, after a short step off it (two
-        segments per crossing); this bounds the number of segments.
+        segments per crossing); this bounds the number of segments.  The
+        steps that touch a breakpoint evaluate the metric from their own
+        side of it (the side is taken from the "r" coordinate).
     """
     spacetime = as_spacetime(spacetime)
     x0, u0 = np.asarray(x0, dtype=float), np.asarray(u0, dtype=float)
@@ -400,9 +405,19 @@ def solve_geodesic(spacetime, x0, u0, affine_end: float, *, kind: str | None = N
     forward = 1.0 if affine_end >= 0.0 else -1.0
 
     metric_and_derivatives = spacetime.metric_and_derivatives
+    i_r = spacetime.coordinates.index("r") if "r" in spacetime.coordinates else None
+    sides = []          # (radius, +1 or -1): each breakpoint and the side of it the segment is on
 
     def rhs(_, y):
-        g, dg = metric_and_derivatives(y[:4])
+        x = y[:4]
+        for b, side in sides:
+            # The metric derivatives jump at a breakpoint, and which side a point on it is given
+            # is down to rounding: evaluate it, and a point just past it (the last stages of the
+            # step that lands on it), from the segment's own side.
+            if -_PAST * b <= side * (x[i_r] - b) < _SIDE * b:
+                x = x.copy()
+                x[i_r] = b + side * _SIDE * b
+        g, dg = metric_and_derivatives(x)
         u = np.linalg.solve(g, y[4:])
         return np.concatenate((u, 0.5 * (dg @ u) @ u))
 
@@ -433,7 +448,12 @@ def solve_geodesic(spacetime, x0, u0, affine_end: float, *, kind: str | None = N
         # that starts on a breakpoint (after a crossing, or from x0) first steps off it with that
         # breakpoint ignored, since its event function is zero there.
         on = [event for event in breakpoints
-              if abs(spacetime.radius(y[:4]) - event.breakpoint) <= 1e-10 * event.breakpoint]
+              if abs(spacetime.radius(y[:4]) - event.breakpoint) <= _ON * event.breakpoint]
+        if i_r is not None:
+            # the side of each breakpoint this segment is on (stepping off to, if it is on it)
+            sides[:] = [(event.breakpoint, side) for event in breakpoints
+                        for side in [np.sign(forward * tangent(y)[i_r]) if event in on
+                                     else np.sign(y[i_r] - event.breakpoint)] if side]
         if on:
             span = step_off * min(event.breakpoint for event in on) / np.linalg.norm(tangent(y))
             end = affine + forward * min(span, abs(affine_end - affine))
@@ -448,6 +468,24 @@ def solve_geodesic(spacetime, x0, u0, affine_end: float, *, kind: str | None = N
             scipy_events.append(function)
         solution = scipy.integrate.solve_ivp(rhs, (affine, end), y, method=method, rtol=rtol, atol=atol,
                                              max_step=max_step, events=scipy_events, dense_output=dense_output)
+        fired = None
+        if solution.status == 1:
+            index, fired = next((i, event) for i, (event, times) in enumerate(zip(active, solution.t_events))
+                                if event.terminal and len(times) and times[-1] == solution.t[-1])
+            if fired.breakpoint is not None:
+                # scipy takes the state at an event from the interpolant of the step that straddles
+                # it, which across the jump in the metric derivatives at a breakpoint is off by up
+                # to ~1e-9 in p (scipy-version dependent), an error the restart would inherit:
+                # integrate again from the last step before the breakpoint, which lands on it.
+                last = scipy.integrate.solve_ivp(rhs, solution.t[-2:], solution.y[:, -2], method=method,
+                                                 rtol=rtol, atol=atol, max_step=max_step,
+                                                 dense_output=dense_output)
+                if last.success:
+                    solution.y[:, -1] = solution.y_events[index][-1] = last.y[:, -1]
+                    if dense_output:
+                        solution.sol = scipy.integrate.OdeSolution(
+                            np.concatenate((solution.sol.ts[:-1], last.sol.ts[1:])),
+                            solution.sol.interpolants[:-1] + last.sol.interpolants)
         affines.append(solution.t[1:])
         states.append(solution.y[:, 1:].T)
         if dense_output:
@@ -462,12 +500,9 @@ def solve_geodesic(spacetime, x0, u0, affine_end: float, *, kind: str | None = N
             status = f"failed: {solution.message}"
             break
         affine, y = solution.t[-1], solution.y[:, -1]
-        if solution.status == 1:
-            fired = next(event for event, times in zip(active, solution.t_events)
-                         if event.terminal and len(times) and times[-1] == affine)
-            if fired.breakpoint is None:
-                status = fired.name
-                break
+        if fired is not None and fired.breakpoint is None:
+            status = fired.name
+            break
         if affine == affine_end:
             status = "affine_end"
             break

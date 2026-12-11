@@ -377,8 +377,10 @@ def test_trapped_photon_crosses_the_surface_of_a_uniform_density_star():
     def turning_point(affine, x, u):
         return u[1]
 
+    # A turning point is off by (norm error) / U'(r): at the default tolerance the drift in the norm
+    # over these 16 orbits, deep in the star's potential well, moves the outer ones by ~1e-8.
     geodesic = solve_geodesic(spacetime, x0, tangent_from_momenta(spacetime, x0, {"t": -1, "phi": b}), 40.0,
-                              events=[turning_point])
+                              events=[turning_point], rtol=1e-12, atol=1e-14)
     turns = geodesic.events["turning_point"]["x"][:, 1]
     inner = scipy.optimize.brentq(lambda r: spacetime.optical_potential(r) - b**-2, 0.05, r_stable)
     outer = scipy.optimize.brentq(lambda r: spacetime.optical_potential(r) - b**-2, r_stable, 3.0)
@@ -411,9 +413,19 @@ def test_ray_through_a_rotating_star(polytrope_star):
     R = polytrope_star.R
     x0 = [0.0, 4 * R, 0.8, 0.0]
     u0 = tangent_vector(spacetime, x0, [-1.0, 0.05, 0.08], "null")
-    geodesic = solve_geodesic(spacetime, x0, u0, 1e4, r_max=5 * R)
+    geodesic = solve_geodesic(spacetime, x0, u0, 1e4, r_max=5 * R, dense_output=True)
     assert geodesic.status == "r_max"
     assert np.min(geodesic.r) < 0.5 * R and len(geodesic.events["breakpoint"]["affine"]) == 2
     assert np.all(geodesic.p[:, [0, 3]] == geodesic.p[0, [0, 3]])
-    assert np.max(np.abs(geodesic.constraint)) < 1e-9 * np.max(np.abs(geodesic.u[:, 0] * geodesic.p[:, 0]))
+    scale = np.max(np.abs(geodesic.u[:, 0] * geodesic.p[:, 0]))
+    assert np.max(np.abs(geodesic.constraint)) < 1e-9 * scale
     assert np.ptp(geodesic.theta) > 0.3
+    # The crossings themselves add nothing to the norm: the restart on the surface is integrated,
+    # not interpolated across the jump in the metric derivatives, and the steps that touch the
+    # surface see the metric from their own side.  Without that, |jump| was up to ~1e-9.
+    on_surface = np.flatnonzero(np.abs(geodesic.r / R - 1) < 1e-12)
+    assert len(on_surface) == 2
+    jumps = geodesic.constraint[on_surface + 1] - geodesic.constraint[on_surface - 1]
+    assert np.max(np.abs(jumps)) < 1e-12 * scale
+    x, p = geodesic(geodesic.affine[on_surface])
+    np.testing.assert_allclose(np.hstack((x, p)), np.hstack((geodesic.x, geodesic.p))[on_surface], rtol=1e-14)
