@@ -154,6 +154,42 @@ def test_logenthalpy_of_p_inverts_p_of_logenthalpy(name):
     np.testing.assert_allclose(eos.logenthalpy_of_p(p), lnh, rtol=1e-3)
 
 
+SURFACE_LNH = np.geomspace(1e-14, 1e-4, 11)
+
+
+def expm1_series(x):
+    """exp(x) - 1 to O(x^5), exact in double precision for |x| <= 1e-4."""
+    return x * (1 + x / 2 * (1 + x / 3 * (1 + x / 4)))
+
+
+@pytest.mark.parametrize("Gamma", [2.0, 2.5])
+def test_polytropic_eos_is_accurate_near_the_surface(Gamma):
+    """exp(lnh) - 1 cancels as lnh -> 0; at lnh ~ 1e-9 it costs 7 digits."""
+    K = 123.6
+    eos = polytropic_eos(K=K, Gamma=Gamma)
+    rho = (expm1_series(SURFACE_LNH) * (Gamma - 1) / (K * Gamma)) ** (1 / (Gamma - 1))
+    np.testing.assert_allclose(eos.rho_of_logenthalpy(SURFACE_LNH), rho, rtol=1e-14)
+    np.testing.assert_allclose(eos.logenthalpy_of_rho(rho), SURFACE_LNH, rtol=1e-14)
+
+
+@pytest.mark.parametrize("kappa", [2.0, 2.5])
+def test_energy_density_polytrope_is_accurate_near_the_surface(kappa):
+    A = 50.0
+    eos = energy_density_polytrope(A=A, kappa=kappa, e_max=5e-3)
+    e = (expm1_series(SURFACE_LNH * (kappa - 1) / kappa) / A) ** (1 / (kappa - 1))
+    np.testing.assert_allclose(eos.e_of_logenthalpy(SURFACE_LNH), e, rtol=1e-14)
+    np.testing.assert_allclose(eos.lnh_of_e(e), SURFACE_LNH, rtol=1e-14)
+
+
+def test_css_is_accurate_near_the_surface(css):
+    cs2 = css.cs2
+    # p = cs2 (e - e0), e - e0 = e0 (exp((1 + cs2) lnh / cs2) - 1) / (1 + cs2)
+    p = cs2 * E0 * expm1_series((1 + cs2) * SURFACE_LNH / cs2) / (1 + cs2)
+    np.testing.assert_allclose(css.p_of_logenthalpy(SURFACE_LNH), p, rtol=1e-14)
+    np.testing.assert_allclose(css.logenthalpy_of_p(p), SURFACE_LNH, rtol=1e-14)
+    assert css.p_of_logenthalpy(np.array([-1e-3]))[0] == 0.0
+
+
 def test_interpolated_eos_table_limits():
     _, table = polytrope_table()
     eos = interpolated_eos(table)

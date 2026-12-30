@@ -129,8 +129,10 @@ class polytropic_eos:
         self.Gamma = Gamma
         self.Gamma1 = Gamma if Gamma1 is None else Gamma1
 
+        # expm1 and log1p, not exp(lnh) - 1 and log(1 + x): near the surface
+        # (lnh -> 0) these cancel and lose ~|log10 lnh| digits
         self.rho_of_logenthalpy = lambda lnh: (
-            (xp.exp(lnh) - 1.0) * (self.Gamma - 1.0) / (self.K * self.Gamma)
+            xp.expm1(lnh) * (self.Gamma - 1.0) / (self.K * self.Gamma)
         ) ** (1.0 / (Gamma - 1.0))
 
         self.p_of_logenthalpy = lambda lnh: (
@@ -154,9 +156,8 @@ class polytropic_eos:
             * self.rho_of_logenthalpy(lnh) ** (self.Gamma - 1.0)
             / xp.exp(lnh)
         )
-        self.logenthalpy_of_rho = lambda rho: xp.log(
-            1.0
-            + self.K * self.Gamma * rho ** (self.Gamma - 1.0) / (self.Gamma - 1.0)
+        self.logenthalpy_of_rho = lambda rho: xp.log1p(
+            self.K * self.Gamma * rho ** (self.Gamma - 1.0) / (self.Gamma - 1.0)
         )
         self.p_of_rho = lambda rho: self.K * rho ** self.Gamma
         self.e_of_rho = lambda rho: rho + self.p_of_rho(rho) / (self.Gamma - 1.0)
@@ -216,8 +217,9 @@ class energy_density_polytrope:
         # Closed-form relations in terms of e
         # ------------------------------------------------------------------
         def _e_of_lnh(lnh):
-            # Invert lnh = kappa/(kappa-1) * ln(1 + A*e^(kappa-1))
-            return ((xp.exp(lnh * (kappa - 1.0) / kappa) - 1.0) / A) ** (1.0 / (kappa - 1.0))
+            # Invert lnh = kappa/(kappa-1) * ln(1 + A*e^(kappa-1)); expm1 and
+            # log1p (below) keep full precision near the surface, lnh -> 0
+            return (xp.expm1(lnh * (kappa - 1.0) / kappa) / A) ** (1.0 / (kappa - 1.0))
 
         self.e_of_logenthalpy = _e_of_lnh
 
@@ -244,7 +246,7 @@ class energy_density_polytrope:
         # Precompute (rho -> lnh) lookup table for the inverse direction
         # ------------------------------------------------------------------
         e_table   = np.linspace(e_max * 1e-8, e_max, n_table)
-        lnh_table = kappa / (kappa - 1.0) * np.log(1.0 + A * e_table ** (kappa - 1.0))
+        lnh_table = kappa / (kappa - 1.0) * np.log1p(A * e_table ** (kappa - 1.0))
         p_table   = A * e_table ** kappa
         rho_table = (e_table + p_table) / np.exp(lnh_table)
 
@@ -256,7 +258,7 @@ class energy_density_polytrope:
         # Direct e-based accessors (used internally by piecewise_eos)
         self.p_of_e   = lambda e: A * e ** kappa
         self.e_of_p   = lambda p: (p / A) ** (1.0 / kappa)
-        self.lnh_of_e = lambda e: kappa / (kappa - 1.0) * xp.log(1.0 + A * e ** (kappa - 1.0))
+        self.lnh_of_e = lambda e: kappa / (kappa - 1.0) * xp.log1p(A * e ** (kappa - 1.0))
         self.logenthalpy_of_p = lambda p: self.lnh_of_e(self.e_of_p(p))
 
 
@@ -304,7 +306,10 @@ class css_eos:
         self.e_of_logenthalpy = lambda lnh: (
             e0 * (xp.exp((1.0 + cs2) * lnh / cs2) + cs2) / (1.0 + cs2)
         )
-        self.p_of_logenthalpy = lambda lnh: self.p_of_e(self.e_of_logenthalpy(lnh))
+        # p = cs2 (e - e0) with the subtraction done analytically, so that p
+        # keeps full precision near the surface, lnh -> 0 (p = 0 for lnh < 0)
+        self.p_of_logenthalpy = lambda lnh: xp.maximum(
+            cs2 * e0 * xp.expm1((1.0 + cs2) * lnh / cs2) / (1.0 + cs2), 0.0)
         self.rho_of_logenthalpy = lambda lnh: e0 * xp.exp(lnh / cs2)
         self.cs2_of_logenthalpy = lambda lnh: xp.full_like(xp.asarray(lnh, dtype=float), cs2)
         self.equilibrium_cs2_of_logenthalpy = self.cs2_of_logenthalpy
@@ -312,8 +317,8 @@ class css_eos:
             rho < e0, 0.0, cs2 * xp.log(xp.maximum(rho, e0) / e0))
         self.p_of_rho = lambda rho: self.p_of_e(self.e_of_rho(rho))
         # e = e0 + p / cs2, so X = 1 + (1 + cs2) p / (cs2 e0)
-        self.logenthalpy_of_p = lambda p: cs2 / (1.0 + cs2) * xp.log(
-            1.0 + (1.0 + cs2) * p / (cs2 * e0))
+        self.logenthalpy_of_p = lambda p: cs2 / (1.0 + cs2) * xp.log1p(
+            (1.0 + cs2) * p / (cs2 * e0))
 
 
 class interpolated_eos:
